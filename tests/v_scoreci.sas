@@ -123,11 +123,14 @@ CARDS;
 ;
 
 *** Match published result for Method=SCAS with weights=MH;
-*** (0.2456, 0.370);
+*** (0.246, 0.370);
 *** Re-calculated in R with greater precision as
 *** (0.245523, 0.370330);
 %SCORECI(DS=DS2, LEVEL=0.95, STRATIFY=TRUE, SKEW=TRUE, WEIGHT=1);
+*** Omitting skewness correction affects the 4th dp;
+*** (0.24529, 0.36998);
 %SCORECI(DS=DS2, LEVEL=0.95, STRATIFY=TRUE, SKEW=FALSE, WEIGHT=1);
+*** Analysis as Poisson rates ;
 %SCORECI(DS=DS2, LEVEL=0.95, STRATIFY=TRUE, SKEW=TRUE, WEIGHT=1, DISTRIB=poi);
 %SCORECI(DS=DS2, LEVEL=0.95, STRATIFY=TRUE, SKEW=FALSE, WEIGHT=1, DISTRIB=poi);
 proc print data=result;

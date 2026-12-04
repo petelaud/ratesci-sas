@@ -1,10 +1,11 @@
 ********************************************************************************;
 *
-* Program Name   : SCORECI.SAS
-* Author         : Pete Laud, SSU, University of Sheffield
+* Program Name   : SCORECI.SAS (%SCORECI macro)
+* Author         : Pete Laud, Sheffield Statistics Ltd.
 * Date Created   : 15 Mar 2021
-* Version & date : v0.2.0 15 Jun 2025
-* Repository     : Download latest version from https://github.com/PeteLaud/ratesci-sas
+* Version & date : v0.3.0 02 Dec 2026
+* Repository     : Download latest version from https://github.com/petelaud/ratesci-sas
+* Bug Reports    : https://github.com/petelaud/ratesci-sas/issues
 * SEE ALSO       : R package ratesci for more details about the asymptotic score methods
 *                  - see documentation at https://petelaud.github.io/ratesci/
 *
@@ -49,19 +50,21 @@
 *                           TRUE (default) - to match Gart (See Laud 2018)
 *                           FALSE - to match PROC FREQ output with OR(CL=SCORE) which omits the correction
 *                  WEIGHT = weights to be used in stratified analysis:
-*                           1 = MH (Mantel-Haenszel: (N1i * N0i)/(N1i + N0i), default for RD & RR
-*                               - gives null test equivalent to CMH test, if skew=FALSE)
+*                           1 = MH (Mantel-Haenszel: (N1i * N0i)/(N1i + N0i)
+*                               - gives null test equivalent to CMH test
 *                           2 = IVS (inverse variance of score  
 *                               - in development, needed for Odds Ratio in a future update)
 *                           3 = INV (IVS without the bias correction, 
 *                               - NB this is NOT the normal approximation of 
 *                                 inverse variance, but the weights from Tang 2020.
 *                               - in development, for obtaining a CMH-equivalent test for OR)
-*                           4 = [Miettinen-Nurminen iterative weights 
-*                               - not yet implemented]
+*                               - seems to be identical to MN (needs proving/checking)
+*                           4 = Miettinen-Nurminen iterative weights (default)
+*                               - gives null test equivalent to CMH test
 *                           5 = equal
 *                           6 = user specified via WT_USER variable in dataset
 *                  MAXITER, CONVERGE = precision parameters for root-finding 
+*			       MN_TOL = precision parameter for iterative MN weights
 *                  OUTPUT = indicator for printed output (TRUE/FALSE)
 * 
 * Program Status : CREATED (developed from previous NON_INF macro, 
@@ -119,19 +122,24 @@
 *
 ********************************************************************************;
 * 
-* Amended        : Code updated to eliminate undesirable NOTEs and warnings (when options mergenoby=warn) in log;
+* Amended        : Code updated to eliminate undesirable NOTEs and warnings 
+*                :   (when options mergenoby=warn) in log;
 *                : Added DF to HOMTESTS output dataset;
 *                : Remove strata with N1=0 or N0=0 (for correct DF for homogeneity test);
 *                : Code style improvements; 
 *                : Clarified "stratum" & added repository link in header;
 * Date Amended   : 22 Feb 2023
+*
 * Amended        : Added reference for Gart-Nam homogeneity test
 * Date Amended   : 21 Apr 2023
+*
 * Amended        : Documentation updates in program header only
 * Date Amended   : 14 Sep 2023
+*
 * Amended        : Added DISTRIB macro variable for Poisson RD calculations 
 *                : Added OUTPUT macro variable to allow output to be suppressed
 * Date Amended   : 22 Dec 2023
+*
 * Amended        : Added CONTRAST macro variable to select contrast
 *                : Added RR (binomial and Poisson) and OR (binomial only) with test code
 *                : Corrected hypothesis test for distrib = poi
@@ -142,12 +150,20 @@
 *                : Updated code to use STHETA for homogeneity tests for RR & OR
 *                : Added Lu 2008 reference
 * Date Amended   : 13 Jun 2025
+*
+* Amended        : Added code for WEIGHT = 4 (Miettinen-Nurminen weighting)
+*                :  - this is now set to the default option for all contrasts
+*                : Fixed issue with evaluation of TAN function (#2, credit Lyn Taylor)
+*                : Added ORBIAS to output if CONTRAST = OR
+*                : Code style improvements; 
+* Date Amended   : 02 Dec 2026
+*
 * <Repeat As Necessary following post validation amendments>
 *
 **********************************************************;
 
 /********************************************************************************;
-    Copyright (C) 2025 Pete Laud
+    Copyright (C) 2026 Pete Laud
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -169,7 +185,7 @@ OPTIONS validvarname=v7;
 *** Format for readable infinite estimates for RR;
 proc format;
  value infty .I = "    Inf"
-             other = [best8.];
+             other = [best12.];
 run;
 
 %MACRO SCORECI(
@@ -183,16 +199,19 @@ run;
   BCF = TRUE,
   ORBIAS = TRUE,
   OUTPUT = TRUE,
-  WEIGHT = 1,
+  WEIGHT = 4,
   MAXITER = 1000,
-  CONVERGE = 1E-10
+  CONVERGE = 1E-10,
+  MN_TOL = 1E-8
 );
 
 *** Remove any strata where the denominator is zero in either group;
 data dscheck;
   set &ds.;
   row = _n_;
-  if (n1 = 0 or n0 = 0) | (e1 = 0 & e0 = 0 & ("&contrast." = "RR" | "&contrast." = "OR")) then do;
+  if (n1 = 0 or n0 = 0) | 
+     (e1 = 0 & e0 = 0 & ("&contrast." = "RR" | "&contrast." = "OR")) 
+     then do;
     PUT "NOTE: At least one stratum contributed no information and was removed";
     delete;
   end;
@@ -216,7 +235,7 @@ run;
   data weights;
     set dscount(rename = (N1=N_1 N0=N_0 e1=e_1 e0=e_0));
     delta = &delta.;
-	  level = &level.;
+	level = &level.;
     alph = 1 - level;
     W_1 = 1;
   run;
@@ -266,12 +285,12 @@ run;
 
     do i = 1 to &nst.;
       CMH[i] = (N1[i] * N0[i]) / (N1[i] + N0[i]);
-      if &weight. = 1 then W_[i] = CMH[i]; * /CMH_sum;   
-	  	*** CMH weights. NB sometimes these are called SAMPLE SIZE weights 
-	  	*** (e.g. Mehrotra & Railkar);
-	  *** [NB weight=2 & 3 are dealt with later];
-      else IF (&WEIGHT. = 5 or &nst. = 1 or "&stratify." = "FALSE") THEN W_[i] = 1;  
-	  			*** THIS INDICATES EQUAL WEIGHTING per strata;
+      if (&weight. = 1 | (&weight. = 4 & "&contrast." ne "OR") ) then W_[i] = CMH[i];   
+	  *** CMH weights. NB sometimes these are called SAMPLE SIZE weights 
+	  *** (e.g. Mehrotra & Railkar);
+	  *** [NB weight=2, 3 & 4 are dealt with later];
+      else IF (&weight. = 5 or &nst. = 1 or "&stratify." = "FALSE") THEN W_[i] = 1;  
+	  *** THIS INDICATES EQUAL WEIGHTING per strata;
       else if &weight. = 6 then W_[i] = WTU[i]; *** USER-SPECIFIED WEIGHTS;
     end;
 
@@ -306,6 +325,8 @@ data 	main(drop = i)
   array C1{&nst.} e_1:;
   array C0{&nst.} e_0:;
   array W_{&nst.};
+  array MR1{&nst.};
+  array MR0{&nst.};
   array WR1{&nst.};
   array WR0{&nst.};
   array MV{&nst.};
@@ -446,17 +467,17 @@ data 	main(drop = i)
 	  D2t = D2;
 	%end;
     %else %if "&distrib." = "poi" %then %do;
-      D1t = round(tan(pi * max((-1 + 1E-15), min(D1, (1 - 1E-15))) / 2), &converge./100);
-      D2t = round(tan(pi * max((-1 + 1E-15), min(D2, (1 - 1E-15))) / 2), &converge./100);
+      D1t = round(tan(pi * max((-1 + 1E-9), min(D1, (1 - 1E-9))) / 2), &converge./100);
+      D2t = round(tan(pi * max((-1 + 1E-9), min(D2, (1 - 1E-9))) / 2), &converge./100);
 	%end;
   %end;
   %else %if ("&contrast." = "RR" | "&contrast." = "OR") %then %do;
       if D1 = -1 then D1t = 0;
       else if D1 = 1 then D1t = .I;
-      else D1t = round(tan(pi * (min(D1, (1 - 1E-12)) + 1) / 4), &converge./100);
+      else D1t = round(tan(pi * (min(D1, (1 - 1E-9)) + 1) / 4), &converge./100);
       if D2 = -1 then D2t = 0;
       else if D2 = 1 then D2t = .I;
-      else D2t = round(tan(pi * (min(D2, (1 - 1E-12)) + 1) / 4), &converge./100);
+      else D2t = round(tan(pi * (min(D2, (1 - 1E-9)) + 1) / 4), &converge./100);
   %end;
 
   if D2t = .I then incrt = 1E10;
@@ -486,7 +507,7 @@ data 	main(drop = i)
       Qstat[i] = ((STHETA[i])**2)/ MV[i]; * As per Laud 2017 Appendix S4.2. (S3), evaluated at MLE;
     end;
     HOMOGQ = SUM(of Qstat{*}); 
-    HOMOGP = 1 - probchi(HOMOGQ, &nst.-1);
+    HOMOGP = 1 - probchi(HOMOGQ, &nst. - 1);
   end;
   ********************************END OF HOMOGTEST SUBROUTINE****************;
 
@@ -500,8 +521,8 @@ data 	main(drop = i)
     CT = C1[i] + C0[i];
     R1 = C1[i]/N1[i]; 
     R0 = C0[i]/N0[i];     * OBSERVED PROPORTIONS WITHIN EACH STRATUM;
-	if "&BCF." = "TRUE" then lambda = NT/(NT-1);
-	else if "&BCF." = "FALSE" then lambda = 1;
+	if "&bcf." = "TRUE" then lambda = NT/(NT-1);
+	else if "&bcf." = "FALSE" then lambda = 1;
 	%if "&contrast." = "RD" %then %do;
      %if "&distrib." = "bin" %then %do;
       L3 = NT;
@@ -515,28 +536,28 @@ data 	main(drop = i)
       else TEMP = Q/(P**3);
       TEMP = ((1><TEMP)<>-1);  ***TO AVOID ROUNDING ERRORS IN THE ARG OF ARCOS;
       A = (1/3)*(PI + ARCOS(TEMP));
-      MR0 = min(1-1E-20, max(1E-20, round(2*P*COS(A) - L2/(3*L3), 1E-12)));
-      MR1 = min(1-1E-20, max(1E-20, MR0 + D));
+      MR0[i] = min(1-1E-20, max(1E-20, round(2*P*COS(A) - L2/(3*L3), 1E-12)));
+      MR1[i] = min(1-1E-20, max(1E-20, MR0[i] + D));
       STHETA[i] = (R1 - R0) - D;
-      MV[i] = max(0, (MR1*(1 - MR1)/N1[i] + MR0*(1 - MR0)/N0[i])*(lambda)); 
+      MV[i] = max(0, (MR1[i]*(1 - MR1[i])/N1[i] + MR0[i]*(1 - MR0[i])/N0[i])*(lambda)); 
       if (((R1S = 0 & R0S = 0) | (R1S = 1 & R0S = 1)) & D = 0) then MU3[i] = 0; 
-      else MU3[i] = round((MR1*(1 - MR1)*(1 - 2*MR1)/(N1[i])**2 
-                    - MR0*(1 - MR0)*(1 - 2*MR0)/(N0[i])**2), 1E-15); * Machine precision issue if e.g. MR0=0.5;
+      else MU3[i] = round((MR1[i]*(1 - MR1[i])*(1 - 2*MR1[i])/(N1[i])**2 
+                    - MR0[i]*(1 - MR0[i])*(1 - 2*MR0[i])/(N0[i])**2), 1E-15); * Machine precision issue if e.g. MR0=0.5;
       Dt = D;
      %end;
      %else %if "&distrib." = "poi" %then %do;
-    * Transform D value between -1 and +1 to (-inf, +inf) for Poisson RD;
+      * Transform D value between -1 and +1 to (-inf, +inf) for Poisson RD;
       if D = -1 then Dp = -1E12;
       else if D = 1 then Dp = 1E12;
       else Dp = round(tan(pi * D / 2), &converge./100);
       A = NT;
       B = NT*Dp - CT;
       C = -C0[i]*Dp;
-      MR0 = max(1E-20, (-B + sqrt(B**2 - 4*A*C))/(2*A));
-      MR1 = max(1E-20, MR0 + Dp);
+      MR0[i] = max(1E-20, (-B + sqrt(B**2 - 4*A*C))/(2*A));
+      MR1[i] = max(1E-20, MR0[i] + Dp);
       STHETA[i] = (R1 - R0) - Dp;
-      MV[i] = max(0, (MR1/N1[i] + MR0/N0[i]));
-      MU3[i] = round(MR1/N1[i]**2 - MR0/N0[i]**2, 1E-15);
+      MV[i] = max(0, (MR1[i]/N1[i] + MR0[i]/N0[i]));
+      MU3[i] = round(MR1[i]/N1[i]**2 - MR0[i]/N0[i]**2, 1E-15);
 	  Dt = Dp;
      %end;
 	%end;
@@ -550,52 +571,53 @@ data 	main(drop = i)
         if iter = 3 & skipt = 0 then Dr = .I;
         else Dr = 1E12;
 	  end;
-      else Dr = round(tan(pi * (min(D, (1 - 1E-20)) + 1) / 4), &converge./100);
+      else Dr = round(tan(pi * (min(D, (1 - 1E-9)) + 1) / 4), &converge./100);
 	  Dt = Dr;
       %if "&distrib." = "bin" %then %do;
         A = NT * Dr;
         B = (-(N1[i] * Dr + C1[i] + N0[i] + C0[i] * Dr));
         C = CT;
         num = (-B - sqrt(max(0, B**2 - 4 * A * C)));
-		    if A = 0 then MR0 = -C  / B;
+		if A = 0 then MR0[i] = -C  / B;
         * Avoid machine precision error causing infinite loop when p2hat == 1 in all strata;
-		    else if (num = 0 | C = 0) then MR0 = 0;
-		    else MR0 = round(num / (2 * A), 1E-15);
-        MR1 = MR0 * Dr;
+		else if (num = 0 | C = 0) then MR0[i] = 0;
+		else MR0[i] = round(num / (2 * A), 1E-15);
+        MR1[i] = MR0[i] * Dr;
         * Fix for special case resulting in problems for stratified score;
-        MR0 = max(MR0, 1E-10);
+        MR0[i] = max(MR0[i], 1E-10);
         %if ("&stratify." = "TRUE" & (&weight. = 2 | &weight. = 3)) %then %do;
 		  * Use Tang score function for inverse variance weights;
-          STHETA[i] = (R1 - R0 * Dr) / MR0;
-          MV[i] = max(0, (MR1*(1 - MR1)/N1[i] + 
-                  (Dr**2) * MR0*(1 - MR0)/N0[i])*(lambda)) / MR0**2; 
+          STHETA[i] = (R1 - R0 * Dr) / MR0[i];
+          MV[i] = max(0, (MR1[i]*(1 - MR1[i])/N1[i] + 
+                  (Dr**2) * MR0[i]*(1 - MR0[i])/N0[i])*(lambda)) / MR0[i]**2; 
 	  	  if CT = 0 then MU3[i] = 0;
-          else MU3[i] = round((MR1*(1 - MR1)*(1 - 2*MR1)/(N1[i])**2 
-                      - (Dr**3) * MR0*(1 - MR0)*(1 - 2*MR0)/(N0[i])**2) / MR0**3, 1E-15); * Machine precision issue if e.g. MR0=0.5;
+          else MU3[i] = round((MR1[i]*(1 - MR1[i])*(1 - 2*MR1[i])/(N1[i])**2 
+                      - (Dr**3) * MR0[i]*(1 - MR0[i])*(1 - 2*MR0[i])/(N0[i])**2) / 
+                        MR0[i]**3, 1E-15); * Machine precision issue if e.g. MR0=0.5;
 		%end;
         %else %do;
           STHETA[i] = R1 - R0 * Dr;
-          MV[i] = max(0, (MR1*(1 - MR1)/N1[i] + 
-                  (Dr**2) * MR0*(1 - MR0)/N0[i])*(lambda)); 
+          MV[i] = max(0, (MR1[i]*(1 - MR1[i])/N1[i] + 
+                  (Dr**2) * MR0[i]*(1 - MR0[i])/N0[i])*(lambda)); 
 	  	  if CT = 0 then MU3[i] = 0;
-          else MU3[i] = round((MR1*(1 - MR1)*(1 - 2*MR1)/(N1[i])**2 
-                      - (Dr**3) * MR0*(1 - MR0)*(1 - 2*MR0)/(N0[i])**2), 1E-15); * Machine precision issue if e.g. MR0=0.5;
+          else MU3[i] = round((MR1[i]*(1 - MR1[i])*(1 - 2*MR1[i])/(N1[i])**2 
+                      - (Dr**3) * MR0[i]*(1 - MR0[i])*(1 - 2*MR0[i])/(N0[i])**2), 1E-15); * Machine precision issue if e.g. MR0=0.5;
         %end;
       %end;
       %else %if "&distrib." = "poi" %then %do;
-        MR0 = CT / (N1[i] * Dr + N0[i]);
-        MR1 = MR0 * Dr;
+        MR0[i] = CT / (N1[i] * Dr + N0[i]);
+        MR1[i] = MR0[i] * Dr;
         * Fix for special case resulting in problems for stratified score;
-        MR0 = max(MR0, 1E-15);
+        MR0[i] = max(MR0[i], 1E-15);
 		%if (&weight. = 2 | &weight. = 3) %then %do;
-          STHETA[i] = (R1 - R0 * Dr) / MR0;
-          MV[i] = max(0, (MR1/N1[i] + (Dr**2) * MR0/N0[i])) / MR0**2;
-          MU3[i] = round((MR1/N1[i]**2 - (Dr**3) * MR0/N0[i]**2) / MR0**3, 1E-15);
+          STHETA[i] = (R1 - R0 * Dr) / MR0[i];
+          MV[i] = max(0, (MR1[i]/N1[i] + (Dr**2) * MR0[i]/N0[i])) / MR0[i]**2;
+          MU3[i] = round((MR1[i]/N1[i]**2 - (Dr**3) * MR0[i]/N0[i]**2) / MR0[i]**3, 1E-15);
 		%end;
 		%else %do;
           STHETA[i] = R1 - R0 * Dr;
-          MV[i] = max(0, (MR1/N1[i] + (Dr**2) * MR0/N0[i]));
-          MU3[i] = round(MR1/N1[i]**2 - (Dr**3) * MR0/N0[i]**2, 1E-15);
+          MV[i] = max(0, (MR1[i]/N1[i] + (Dr**2) * MR0[i]/N0[i]));
+          MU3[i] = round(MR1[i]/N1[i]**2 - (Dr**3) * MR0[i]/N0[i]**2, 1E-15);
         %end;
       %end;
 	%end;
@@ -609,38 +631,38 @@ data 	main(drop = i)
         if iter = 3 & skipt = 0 then Dr = 1E12;
         else Dr = 1E12;
 	  end;
-      else Dr = round(tan(pi * (min(D, (1 - 1E-20)) + 1) / 4), &converge./100);
+      else Dr = round(tan(pi * (min(D, (1 - 1E-9)) + 1) / 4), &converge./100);
 	  Dt = Dr;
       %if "&distrib." = "bin" %then %do;
         A = N0[i] * (Dr - 1);
         B = N1[i] * Dr + N0[i] - CT * (Dr - 1);
         C = -Ct;
         num = (-B + sqrt(max(0, B**2 - 4 * A * C)));
-      * If A=0 then we solve a linear equation instead;
-		if A = 0 then MR0 = -C  / B;
-		else if (num = 0 | C = 0) then MR0 = 0;
-		else MR0 = min(1, round(num / (2 * A), 1E-10));
-        MR1 = min(1, MR0 * Dr / (1 + MR0 * (Dr - 1)));
-		if Dr = 0 then MR1 = 0;
+        * If A=0 then we solve a linear equation instead;
+		if A = 0 then MR0[i] = -C  / B;
+		else if (num = 0 | C = 0) then MR0[i] = 0;
+		else MR0[i] = min(1, round(num / (2 * A), 1E-10));
+        MR1[i] = min(1, MR0[i] * Dr / (1 + MR0[i] * (Dr - 1)));
+		if Dr = 0 then MR1[i] = 0;
         * Fix for special case resulting in problems for stratified score;
-        MR0 = min(max(MR0, 1E-8), 1 - 1E-8);
-        MR1 = min(max(MR1, 1E-8), 1 - 1E-8);
-        MV[i] = max(0, (1 / (N1[i] * MR1 * (1 - MR1)) +
-            1 / (N0[i] * MR0 * (1 - MR0))) * lambda);
+        MR0[i] = min(max(MR0[i], 1E-8), 1 - 1E-8);
+        MR1[i] = min(max(MR1[i], 1E-8), 1 - 1E-8);
+        MV[i] = max(0, (1 / (N1[i] * MR1[i] * (1 - MR1[i])) +
+            1 / (N0[i] * MR0[i] * (1 - MR0[i]))) * lambda);
 		if (CT = 0 | CT = NT) then do;
 		  STHETA[i] = 0;
           MU3[i] = 0;
 		end;
         else do;
-          STHETA[i] = (R1 - MR1) / (MR1 * (1 - MR1)) -
-                      (R0 - MR0) / (MR0 * (1 - MR0));
-          MU3[i] = round((1 - 2 * MR1) / ((N1[i] * MR1 * (1 - MR1))**2) -
-                   (1 - 2 * MR0) / ((N0[i] * MR0 * (1 - MR0))**2), 1E-15);
+          STHETA[i] = (R1 - MR1[i]) / (MR1[i] * (1 - MR1[i])) -
+                      (R0 - MR0[i]) / (MR0[i] * (1 - MR0[i]));
+          MU3[i] = round((1 - 2 * MR1[i]) / ((N1[i] * MR1[i] * (1 - MR1[i]))**2) -
+                   (1 - 2 * MR0[i]) / ((N0[i] * MR0[i] * (1 - MR0[i]))**2), 1E-15);
 		end;
 
       %if ("&orbias." = "TRUE" & "&contrast." = "OR") %then %do;
-		if MR1 = MR0 then bias = 0;
-        else bias = (MR1 - MR0) / (N1[i] * MR1 * (1 - MR1) + N0[i] * MR0 * (1 - MR0));
+		if MR1[i] = MR0[i] then bias = 0;
+        else bias = (MR1[i] - MR0[i]) / (N1[i] * MR1[i] * (1 - MR1[i]) + N0[i] * MR0[i] * (1 - MR0[i]));
         STHETA[i] = STHETA[i] - bias;
       %end;
 
@@ -650,12 +672,17 @@ data 	main(drop = i)
       %end;
 	%end;
     if &weight. = 2 then W_[i] = 1/MV[i]; 
-		* IVS weights (special handling required for zeros);
+    * IVS weights (special handling required for zeros);
     else if &weight. = 3 then W_[i] = (lambda/MV[i]); 
-		* Alternative INV weights, Tang 2020, 
-			to achieve equivalence to CMH test for OR;
+    * Alternative INV weights, Tang 2020, 
+	  to achieve equivalence to CMH test for OR;
+	else if ("&contrast." = "OR" & &weight. = 4) then do;
+	  W_[i] = N1[i] * N0[i] * ((1 - MR1[i]) * MR0[i])**2 /
+            (N1[i] * MR1[i] * (1 - MR1[i]) + N0[i] * MR0[i] * (1 - MR0[i])); 
+	* Miettinen-Nurminen weights for OR;
+	end;
 
-  * calculate stratified point estimate;
+    * calculate stratified point estimate;
     R1 = C1[i]/N1[i]; 
     R0 = C0[i]/N0[i];     * OBSERVED PROPORTIONS WITHIN EACH STRATUM;
     DIFF[i] = R1 - R0;      
@@ -668,6 +695,43 @@ data 	main(drop = i)
   R0S = SUM(of WR0{*})/SUMW;  * THIS IS THE (lowercase) r0 STAR IN THE PAPER;
   SDIFF = R1S - R0S; * OBSERVED DIFF IN WEIGHTED PROPORTIONS;
   SSTHETA = SUM(of WSTHETA{*})/SUMW;
+  
+  * MN iterative weights for RD/RR;
+  %if (&weight. = 4 & "&contrast." ne "OR") %then %do;
+    array oldW_{&nst.};
+    j = 0;
+	LOOPW:j = j + 1;
+
+    if R0S = 0 then R0S = 1E-8;
+    if R0S = 1 then R0S = 1 - 1E-8;
+
+    if "&contrast." = "RD" then do;
+      if "&distrib." = "bin" then wtrat = R1S * (1 - R1S) / (R0S * (1 - R0S));
+      else if "&distrib." = "poi" then wtrat = R1S / R0S; 
+	end;
+	else if "&contrast." = "RR" then do;
+      if "&distrib." = "bin" then wtrat = (1 - R1S) / (1 - R0S);
+      else if "&distrib." = "poi" then wtrat = 1; 
+	end;
+ 
+	Wdiff = 0; *track how much weights have changed since previous iteration;
+    do i = 1 to &nst;
+	  oldW_[i] = W_[i];
+      if "&contrast." = "RD" then W_[i] = (wtrat / N1[i] + 1 / N0[i])**(-1);
+      else if "&contrast." = "RR" then W_[i] = (wtrat / N1[i] + Dt / N0[i])**(-1);
+	  Wdiff = max(Wdiff, abs(W_[i] - oldW_[i]));
+      WR1[i] = W_[i]*MR1[i];    
+      WR0[i] = W_[i]*MR0[i];
+      WSTHETA[i] = W_[i]*STHETA[i];
+    end;
+    SUMW = sum(of W_{*}); 
+    R1S = SUM(of WR1{*})/SUMW;  * THIS IS THE (lowercase) r1 STAR IN THE M&N PAPER (not R1 star-tilde);
+    R0S = SUM(of WR0{*})/SUMW;  * THIS IS THE (lowercase) r0 STAR IN THE PAPER;
+    SDIFF = R1S - R0S; * OBSERVED DIFF IN WEIGHTED PROPORTIONS;
+    SSTHETA = SUM(of WSTHETA{*})/SUMW;
+
+    IF (Wdiff > &mn_tol.) THEN GO TO LOOPW;
+  %end;
 
   do i = 1 to &nst;
     DENS[i] = ((W_[i]/(SUMW))**2)*MV[i];
@@ -677,7 +741,6 @@ data 	main(drop = i)
   							the sum of the denominators for each stratum;
 
   *** calculate score statistic;
-
   if "&contrast." = "RD" then do;
     if SSTHETA = 0 then score1 = 0;
     else score1 = SSTHETA / sqrt(max(1E-20, DEN)); *** Avoid division by 0 NOTE because SAS cannot handle infinity;
@@ -719,7 +782,10 @@ DATA RESULT(drop = r1s r0s sdiff pt_est ll ul zzero
   DISTRIB = "&distrib.";
   CONTRAST = "&contrast.";
   SKEWCORR = "&skew.";
-  BCF = "&BCF.";
+  %if "&contrast." = "OR" %then %do;
+    ORBIAS = "&orbias.";
+  %end;
+  BCF = "&bcf.";
   CONFLEV = LEVEL;
   %if "&stratify." = "TRUE" %then %do;
     P1_AVG = R1S;
@@ -745,7 +811,7 @@ DATA RESULT(drop = r1s r0s sdiff pt_est ll ul zzero
     PVAL_L = PVALL;
     PVAL_R = PVALR;
   %end;
-  format est u_bound infty.;
+  format est l_bound u_bound infty.;
 
 RUN;
 
@@ -761,11 +827,12 @@ DATA WEIGHTING(keep = W_: n_strata weight);
   SET validate;
     N_STRATA = &nst.;
     IF N_STRATA = 1 THEN WEIGHT = 'NONE';            
-    ELSE IF &WEIGHT. = 1 THEN WEIGHT = 'MH';         
-    ELSE IF &WEIGHT. = 2 THEN WEIGHT = 'IVS';        
-    ELSE IF &WEIGHT. = 3 THEN WEIGHT = 'INV';       
-    ELSE IF &WEIGHT. = 5 THEN WEIGHT = 'EQUAL';      
-    ELSE IF &WEIGHT. = 6 THEN WEIGHT = 'WT_USER';    
+    ELSE IF &weight. = 1 THEN WEIGHT = 'MH';         
+    ELSE IF &weight. = 2 THEN WEIGHT = 'IVS';        
+    ELSE IF &weight. = 3 THEN WEIGHT = 'INV';       
+    ELSE IF &weight. = 4 THEN WEIGHT = 'MN';       
+    ELSE IF &weight. = 5 THEN WEIGHT = 'EQUAL';      
+    ELSE IF &weight. = 6 THEN WEIGHT = 'WT_USER';    
 RUN;
 
 DATA HOMTESTS(keep = Q_STAT DF PVAL_HOMOG);
