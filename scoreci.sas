@@ -3,7 +3,7 @@
 * Program Name   : SCORECI.SAS (%SCORECI macro)
 * Author         : Pete Laud, Sheffield Statistics Ltd.
 * Date Created   : 15 Mar 2021
-* Version & date : v0.3.0 02 Dec 2026
+* Version & date : v0.3.1 07 Dec 2026
 * Repository     : Download latest version from https://github.com/petelaud/ratesci-sas
 * Bug Reports    : https://github.com/petelaud/ratesci-sas/issues
 * SEE ALSO       : R package ratesci for more details about the asymptotic score methods
@@ -157,6 +157,9 @@
 *                : Added ORBIAS to output if CONTRAST = OR
 *                : Code style improvements; 
 * Date Amended   : 02 Dec 2026
+*
+* Amended        : Added rounding in output dataset using CONVERGE argument
+* Date Amended   : 07 Dec 2026
 *
 * <Repeat As Necessary following post validation amendments>
 *
@@ -484,17 +487,17 @@ data 	main(drop = i)
   else incrt = abs(D1t - D2t); * For improved precision for RR/OR;
   if incr = 0 then incrt = 0;
 
-  IF (incrt > &converge. & COUNT < &maxiter. ) THEN do;
+  IF (incrt > &converge./20 & COUNT < &maxiter. ) THEN do;
     GO TO LOOPT;
   end;
 
-  IF (ITER = 1 & (ERR = 0 | incrt < &converge. | count = &maxiter.)) THEN do;
+  IF (ITER = 1 & (ERR = 0 | incrt le &converge./20 | count = &maxiter.)) THEN do;
     pt_est = D1t;
     pt_back = D1;
   end;
-  IF (ITER = 2 & (ERR = 0 | incrt < &converge. | count = &maxiter.)) THEN LL = D1t;
-  IF (ITER = 3 & (ERR = 0 | incrt < &converge. | count = &maxiter.)) THEN UL = D1t;
-  IF (ITER = 4 & (ERR = 0 | incrt < &converge. | count = &maxiter.)) THEN uc_est = D1t;
+  IF (ITER = 2 & (ERR = 0 | incrt le &converge./20 | count = &maxiter.)) THEN LL = D1t;
+  IF (ITER = 3 & (ERR = 0 | incrt le &converge./20 | count = &maxiter.)) THEN UL = D1t;
+  IF (ITER = 4 & (ERR = 0 | incrt le &converge./20 | count = &maxiter.)) THEN uc_est = D1t;
 
   IF ITER < 4 THEN GOTO LOOP1;
 
@@ -800,9 +803,9 @@ DATA RESULT(drop = r1s r0s sdiff pt_est ll ul zzero
     P1 = R1S;
     P0 = R0S;
   %end;
-  EST = PT_EST;
-  L_BOUND = LL;
-  U_BOUND = UL;
+  EST = round(PT_EST, &converge.);
+  L_BOUND = round(LL, &converge.);
+  U_BOUND = round(UL, &converge.);
   CHI2 = ZZERO**2;
   PVAL_2SIDED = 1 - PROBCHI(CHI2, 1);
   %if %sysevalf(&delta. ne .) %then %do;
