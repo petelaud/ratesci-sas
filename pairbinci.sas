@@ -3,7 +3,7 @@
 * Program Name   : PAIRBINCI.SAS (%PAIRBINCI macro)
 * Author         : Pete Laud, Sheffield Statistics Ltd.
 * Date Created   : 07 Feb 2025
-* Version & date : v0.1.0 04 Dec 2026
+* Version & date : v0.1.1 07 Dec 2026
 * Repository     : Download latest version from https://github.com/petelaud/ratesci-sas
 * Bug Reports    : https://github.com/petelaud/ratesci-sas/issues
 * SEE ALSO       : R package ratesci for more details about the asymptotic score methods
@@ -40,6 +40,8 @@
 * Amended        : Added version number;
 *                : Code style improvements; 
 * Date Amended   : 04 Dec 2026
+* Amended        : Added point estimate calculation;
+* Date Amended   : 07 Dec 2026
 ********************************************************************************;
 
 /********************************************************************************;
@@ -189,9 +191,9 @@ run;
                  THETA0 = .,
                  DPS = 6);
 
-  data tangodata(keep = a b c d LEVEL CONTRAST UCL LCL bcf skew 
+  data tangodata(keep = a b c d LEVEL CONTRAST EST UCL LCL bcf skew 
                         chi2 pval_2sided theta0 Z_STAT pval_l pval_r);
-    retain a b c d CONTRAST LEVEL LCL UCL;
+    retain a b c d CONTRAST LEVEL EST LCL UCL;
     format ucl infty.;
     pi = constant('pi'); 
     length SKEW $8. BCF $8.;
@@ -205,6 +207,14 @@ run;
     bcf = "&bcf.";
     zval = probit(1 - (1 - &level)/2);
 
+    %Tango(a, b, c, d, -1, 1, 0); 
+    if contrast = "RD" then EST = round(x2, 10**-&dps.); 
+    else if "&contrast." = "RR" then do;
+      if x2 = -1 then EST = 0;
+      else if x2 = 1 then EST = .I;
+      else LCL = round(tan((x2 + 1) * pi / 4), 10**-&dps.);
+    end;
+    
     %Tango(a, b, c, d, -1, 1, zval); 
     if contrast = "RD" then LCL = round(x2, 10**-&dps.); 
     else if "&contrast." = "RR" then do;
@@ -246,7 +256,7 @@ run;
     output;
   run;
 
-  proc print;
+  proc print DATA = tangodata noobs;
   run;
 
 %mend pairbinci; 
